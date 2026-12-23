@@ -9,6 +9,7 @@ use App\Models\Package;
 use App\Models\Repository;
 use App\Models\Version;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -70,11 +71,10 @@ it('converges stale rebuild jobs on the current branch commit', function (): voi
         'https://api.github.com/repositories/867865331' => Http::response(
             File::get(__DIR__.'/../../Fixtures/Github/project.json')
         ),
-        'https://api.github.com/repos/packistry/packistry/branches' => Http::response([
+        'https://api.github.com/repos/packistry/packistry/git/matching-refs/heads/favicon' => Http::response([
             [
-                'name' => 'favicon',
-                'commit' => ['sha' => '18513692e6f610369a3339fb7fb9c7c4b3491b85'],
-                'protected' => false,
+                'ref' => 'refs/heads/favicon',
+                'object' => ['type' => 'commit', 'sha' => '18513692e6f610369a3339fb7fb9c7c4b3491b85'],
             ],
         ]),
         'https://api.github.com/repos/packistry/packistry/zipball/18513692e6f610369a3339fb7fb9c7c4b3491b85' => Http::response(
@@ -142,7 +142,7 @@ it('deletes a version and its archive only when its reference no longer exists',
         'https://api.github.com/repositories/867865331' => Http::response(
             File::get(__DIR__.'/../../Fixtures/Github/project.json')
         ),
-        "https://api.github.com/repos/packistry/packistry/$endpoint" => Http::response([]),
+        "https://api.github.com/repos/packistry/packistry/git/matching-refs/$endpoint/$reference" => Http::response([]),
     ]);
 
     $package = Package::factory()
@@ -162,6 +162,56 @@ it('deletes a version and its archive only when its reference no longer exists',
     expect($package->versions()->where('name', $version)->exists())->toBeFalse();
     Storage::disk()->assertMissing('deleted.zip');
 })->with([
-    'branch' => ['deleted', false, 'dev-deleted', 'branches'],
+    'branch' => ['deleted', false, 'dev-deleted', 'heads'],
     'tag' => ['v1.0.0', true, '1.0.0', 'tags'],
 ]);
+
+it('defers GitHub throttling without removing the current archive', function (string $stage, int $status): void {
+    Storage::fake();
+    Storage::disk()->put('current.zip', 'archive');
+    Http::preventStrayRequests();
+    $sha = str_repeat('a', 40);
+    $limited = Http::response([], $status, [
+        'X-RateLimit-Remaining' => '0',
+        'X-RateLimit-Reset' => (string) (now()->timestamp + 1200),
+        'Retry-After' => '60',
+    ]);
+    Http::fake([
+        'https://api.github.com/repositories/867865331' => $stage === 'project'
+            ? $limited : Http::response(File::get(__DIR__.'/../../Fixtures/Github/project.json')),
+        'https://api.github.com/repos/packistry/packistry/git/matching-refs/heads/main' => $stage === 'ref'
+            ? $limited : Http::response([['ref' => 'refs/heads/main', 'object' => ['type' => 'commit', 'sha' => $sha]]]),
+        "https://api.github.com/repos/packistry/packistry/zipball/$sha" => $limited,
+    ]);
+
+    $package = Package::factory()->for(Repository::factory())
+        ->provider(SourceProvider::GITHUB, '867865331')
+        ->has(Version::factory()->name('dev-main')->state(['archive_path' => 'current.zip']))
+        ->create();
+
+    $job = (new ReconcileReference($package->source, $package, 'main', false))->withFakeQueueInteractions();
+    $job->handle();
+
+    $job->assertReleased(1200);
+    expect($package->versions()->where('name', 'dev-main')->exists())->toBeTrue();
+    Storage::disk()->assertExists('current.zip');
+})->with([['project', 403], ['ref', 429], ['archive', 403]]);
+
+it('propagates access errors without deleting a version or scheduling a quota retry', function (int $status): void {
+    Http::preventStrayRequests();
+    Http::fake([
+        'https://api.github.com/repositories/867865331' => Http::response(
+            File::get(__DIR__.'/../../Fixtures/Github/project.json')
+        ),
+        'https://api.github.com/repos/packistry/packistry/git/matching-refs/heads/main' => Http::response([], $status),
+    ]);
+    $package = Package::factory()->for(Repository::factory())
+        ->provider(SourceProvider::GITHUB, '867865331')
+        ->has(Version::factory()->name('dev-main'))
+        ->create();
+
+    $job = (new ReconcileReference($package->source, $package, 'main', false))->withFakeQueueInteractions();
+    expect(fn () => $job->handle())->toThrow(RequestException::class);
+    $job->assertNotReleased();
+    expect($package->versions()->where('name', 'dev-main')->exists())->toBeTrue();
+})->with([403, 404]);

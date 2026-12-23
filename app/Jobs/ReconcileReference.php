@@ -4,15 +4,17 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Enums\SourceProvider;
+use App\Exceptions\FailedToFetchArchiveException;
 use App\Models\Package;
 use App\Models\Source;
 use App\Normalizer;
-use App\Sources\Branch;
-use App\Sources\Tag;
 use Illuminate\Bus\Batchable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 
@@ -55,17 +57,44 @@ class ReconcileReference implements ShouldQueue
 
     public function handle(): void
     {
+        try {
+            $this->reconcile();
+        } catch (RequestException|FailedToFetchArchiveException $error) {
+            $http = $error instanceof RequestException ? $error : $error->getPrevious();
+            if ($this->job === null || $this->source->provider !== SourceProvider::GITHUB || ! $http instanceof RequestException) {
+                throw $error;
+            }
+
+            $response = $http->response;
+            $reset = $response->header('X-RateLimit-Reset');
+            $retry = $response->header('Retry-After');
+            $delay = ctype_digit($retry) ? (int) $retry : 0;
+            if ($response->header('X-RateLimit-Remaining') === '0' && ctype_digit($reset)) {
+                $delay = max($delay, (int) $reset - now()->getTimestamp());
+            }
+
+            if (! in_array($response->status(), [403, 429], true) || $delay <= 0 || $this->attempts() >= $this->tries) {
+                throw $error;
+            }
+
+            Log::warning('GitHub rate limit delayed package reconciliation.', [
+                'package' => $this->package->name,
+                'reference' => $this->reference,
+                'delay' => $delay,
+            ]);
+            $this->release($delay);
+        }
+    }
+
+    private function reconcile(): void
+    {
         if ($this->package->provider_id === null) {
             throw new RuntimeException("Package {$this->package->name} [{$this->package->id}] has no provider id");
         }
 
         $client = $this->source->vcsClient();
         $project = $client->project($this->package->provider_id);
-        // ponytail: re-listing refs prevents stale queued rebuilds; add exact-ref provider lookups if API volume becomes material.
-        $references = $this->isTag ? $client->tags($project) : $client->branches($project);
-        $reference = $references->first(
-            fn (Branch|Tag $candidate): bool => $candidate->name === $this->reference
-        );
+        $reference = $client->reference($project, $this->reference, $this->isTag);
 
         if ($reference !== null) {
             $client->import($this->package, $reference);

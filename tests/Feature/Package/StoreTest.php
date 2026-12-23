@@ -31,6 +31,7 @@ it('stores', function (?User $user, int $status, SourceProvider $provider): void
     /** @var string $content */
     $content = file_get_contents(__DIR__.'/../../Fixtures/project.zip');
 
+    Http::preventStrayRequests();
     Http::fake([
         'https://fake.com/archive.zip' => Http::response($content, headers: ['content-type' => 'application/zip']),
     ]);
@@ -56,25 +57,25 @@ it('stores', function (?User $user, int $status, SourceProvider $provider): void
             webUrl: 'https://gitlab.com/name/name',
         ));
 
-        $mock->shouldReceive('branches')->withAnyArgs()->andReturn(LazyCollection::wrap([
-            new Branch(
-                id: '1',
-                name: 'feature',
-                url: 'https://gitlab.com/name/name',
-                zipUrl: 'https://fake.com/archive.zip',
-                sourceUrl: 'https://gitlab.com/name/name',
-            ),
-        ]));
+        $branch = new Branch(
+            id: '1',
+            name: 'feature',
+            url: 'https://gitlab.com/name/name',
+            zipUrl: 'https://fake.com/archive.zip',
+            sourceUrl: 'https://gitlab.com/name/name',
+        );
+        $tag = new Tag(
+            id: '1',
+            name: '1.0.0',
+            url: 'https://gitlab.com/name/name',
+            zipUrl: 'https://fake.com/archive.zip',
+            sourceUrl: 'https://gitlab.com/name/name',
+        );
 
-        $mock->shouldReceive('tags')->withAnyArgs()->andReturn(LazyCollection::wrap([
-            new Tag(
-                id: '1',
-                name: '1.0.0',
-                url: 'https://gitlab.com/name/name',
-                zipUrl: 'https://fake.com/archive.zip',
-                sourceUrl: 'https://gitlab.com/name/name',
-            ),
-        ]));
+        $mock->shouldReceive('branches')->andReturn(LazyCollection::wrap([$branch]));
+        $mock->shouldReceive('tags')->andReturn(LazyCollection::wrap([$tag]));
+        $mock->shouldReceive('reference')->with(Mockery::type(Project::class), 'feature', false)->andReturn($branch);
+        $mock->shouldReceive('reference')->with(Mockery::type(Project::class), '1.0.0', true)->andReturn($tag);
 
         $mock->shouldReceive('createWebhook')->withAnyArgs()->once();
 
