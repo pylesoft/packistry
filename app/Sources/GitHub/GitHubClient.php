@@ -19,6 +19,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\LazyCollection;
+use UnexpectedValueException;
 
 class GitHubClient extends Client
 {
@@ -54,6 +55,65 @@ class GitHubClient extends Client
     /**
      * @throws ConnectionException|RequestException
      */
+    public function reference(Project $project, string $name, bool $isTag): Branch|Tag|null
+    {
+        $namespace = $isTag ? 'tags' : 'heads';
+        $path = implode('/', array_map('rawurlencode', explode('/', $name)));
+        $response = $this->http()->get("$project->url/git/matching-refs/$namespace/$path")->throw();
+        $refs = $response->json();
+
+        // GitHub also returns longer names with the requested prefix. Only a complete list can prove deletion.
+        if (! $response->ok() || ! is_array($refs) || ! str_starts_with(ltrim($response->body()), '[') || $response->header('Link') !== '') {
+            throw new UnexpectedValueException('Incomplete GitHub reference response.');
+        }
+
+        foreach ($refs as $ref) {
+            if (! is_string($ref['ref'] ?? null) || ! str_starts_with($ref['ref'], "refs/$namespace/$name")) {
+                throw new UnexpectedValueException('Unexpected GitHub reference.');
+            }
+
+            if ($ref['ref'] === "refs/$namespace/$name") {
+                $sha = $this->commitSha($project, $ref['object'] ?? [], $isTag);
+                $class = $isTag ? Tag::class : Branch::class;
+
+                return new $class(
+                    id: (string) $project->id,
+                    name: $name,
+                    url: Normalizer::url($project->webUrl),
+                    zipUrl: "$project->url/zipball/$sha",
+                    sourceUrl: $project->webUrl,
+                    reference: $sha,
+                );
+            }
+        }
+
+        return null;
+    }
+
+    /** @param array<string, mixed> $object */
+    private function commitSha(Project $project, array $object, bool $isTag): string
+    {
+        // Peel annotated tags to the commit Composer stores, bounding nested tag requests.
+        for ($depth = 0; $depth < 10; $depth++) {
+            $sha = $object['sha'] ?? null;
+            if (! is_string($sha) || preg_match('/^[a-f0-9]{40}$/D', $sha) !== 1) {
+                break;
+            }
+
+            if (($object['type'] ?? null) === 'commit') {
+                return $sha;
+            }
+
+            if (! $isTag || ($object['type'] ?? null) !== 'tag') {
+                break;
+            }
+
+            $object = $this->http()->get("$project->url/git/tags/$sha")->throw()->json('object');
+        }
+
+        throw new UnexpectedValueException('GitHub reference did not resolve to a commit.');
+    }
+
     public function branches(Project $project): LazyCollection
     {
         return $this->lazy("$project->url/branches")

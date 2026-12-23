@@ -83,6 +83,13 @@ abstract class Client
 
     abstract public function project(string $id): Project;
 
+    public function reference(Project $project, string $name, bool $isTag): Branch|Tag|null
+    {
+        $references = $isTag ? $this->tags($project) : $this->branches($project);
+
+        return $references->first(fn (Branch|Tag $candidate): bool => $candidate->name === $name);
+    }
+
     /**
      * @return LazyCollection<int, Branch>
      */
