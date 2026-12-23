@@ -14,9 +14,11 @@ use App\Sources\Project;
 use App\Sources\Tag;
 use App\Sources\Traits\BearerToken;
 use Exception;
+use Firebase\JWT\JWT;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\LazyCollection;
 
@@ -27,7 +29,70 @@ class GitHubClient extends Client
     public function http(): PendingRequest
     {
         return Http::baseUrl($this->url)
-            ->withHeader('Authorization', "Bearer $this->token");
+            ->withHeader('Authorization', 'Bearer '.$this->accessToken());
+    }
+
+    private function isApp(): bool
+    {
+        return $this->option('app_id') !== '';
+    }
+
+    private function option(string $key): string
+    {
+        return trim((string) ($this->metadata[$key] ?? ''));
+    }
+
+    /**
+     * @throws ConnectionException|RequestException
+     */
+    private function accessToken(): string
+    {
+        if (! $this->isApp()) {
+            return $this->token;
+        }
+
+        $cached = Cache::get($this->installationTokenKey());
+
+        return is_string($cached) ? decrypt($cached) : $this->createInstallationToken()['token'];
+    }
+
+    /**
+     * For a GitHub App, the source token is the app's private key.
+     *
+     * @return array{token: string, permissions: array<string, string>}
+     *
+     * @throws ConnectionException|RequestException
+     */
+    private function createInstallationToken(): array
+    {
+        $now = now()->getTimestamp();
+        $jwt = JWT::encode([
+            'iss' => $this->option('app_id'),
+            'iat' => $now - 60,
+            'exp' => $now + 540,
+        ], $this->token, 'RS256');
+
+        /** @var array{token: string, permissions: array<string, string>} $installation */
+        $installation = Http::baseUrl($this->url)
+            ->withToken($jwt)
+            ->post("/app/installations/{$this->option('installation_id')}/access_tokens")
+            ->throw()
+            ->json();
+
+        // GitHub expires installation tokens after one hour.
+        Cache::put($this->installationTokenKey(), encrypt($installation['token']), now()->addMinutes(50));
+
+        return $installation;
+    }
+
+    private function installationTokenKey(): string
+    {
+        return 'github-installation-token:'.hash('sha256', json_encode([
+            $this->url,
+            $this->option('app_id'),
+            $this->option('installation_id'),
+            $this->token,
+        ], JSON_THROW_ON_ERROR));
     }
 
     /**
@@ -124,6 +189,12 @@ class GitHubClient extends Client
      */
     public function validateToken(): void
     {
+        if ($this->isApp()) {
+            $this->validateInstallation();
+
+            return;
+        }
+
         // Fine-grained personal access tokens do not respond with scopes in the header
         // let's try and manual check
         if (str_starts_with($this->token, 'github_pat_')) {
@@ -145,6 +216,26 @@ class GitHubClient extends Client
         throw new InvalidTokenException(
             missingScopes: ['repo']
         );
+    }
+
+    /**
+     * @throws InvalidTokenException
+     */
+    private function validateInstallation(): void
+    {
+        try {
+            $permissions = $this->createInstallationToken()['permissions'];
+        } catch (Exception) {
+            throw new InvalidTokenException;
+        }
+
+        if (! in_array($permissions['contents'] ?? null, ['read', 'write'], true)) {
+            throw new InvalidTokenException(missingScopes: ['contents read-only']);
+        }
+
+        if (($permissions['repository_hooks'] ?? null) !== 'write') {
+            throw new InvalidTokenException(missingScopes: ['webhooks read and write']);
+        }
     }
 
     /**
