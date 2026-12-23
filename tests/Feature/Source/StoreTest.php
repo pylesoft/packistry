@@ -54,3 +54,34 @@ it('stores', function (?User $user, int $status, SourceProvider $provider): void
 })
     ->with(guestAndUsers(Permission::SOURCE_CREATE, userWithPermission: 201))
     ->with(SourceProvider::vcsCases());
+
+it('stores a GitHub app installation without a token', function (): void {
+    user(Permission::SOURCE_CREATE);
+    openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 2048]), $privateKey);
+    config()->set('services.github.app', ['id' => '123', 'private_key' => base64_encode($privateKey)]);
+    Http::preventStrayRequests();
+    Http::fake([
+        'https://api.github.com/app/installations/456/access_tokens' => Http::response([
+            'token' => 'ghs_installation',
+            'permissions' => ['contents' => 'read', 'repository_hooks' => 'write'],
+        ], 201),
+    ]);
+
+    postJson('/api/sources', [
+        'name' => 'GitHub',
+        'provider' => SourceProvider::GITHUB,
+        'url' => 'https://api.github.com',
+        'metadata' => ['installation_id' => '456'],
+    ])->assertCreated();
+});
+
+it('requires a token without a GitHub app installation', function (): void {
+    user(Permission::SOURCE_CREATE);
+
+    postJson('/api/sources', [
+        'name' => 'GitHub',
+        'provider' => SourceProvider::GITHUB,
+        'url' => 'https://api.github.com',
+        'metadata' => ['installation_id' => ''],
+    ])->assertJsonValidationErrorFor('token');
+});

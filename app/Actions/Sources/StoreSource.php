@@ -27,12 +27,15 @@ class StoreSource
             return $this->storeComposerSource($input);
         }
 
-        if (! is_string($input->token) || blank($input->token)) {
+        $token = is_string($input->token) ? $input->token : '';
+        $usesGitHubApp = $input->provider === SourceProvider::GITHUB && filled($input->metadata['installation_id'] ?? null);
+
+        if (blank($token) && ! $usesGitHubApp) {
             throw ValidationException::withMessages(['token' => 'An authentication token is required.']);
         }
 
         $input->provider->clientWith(
-            token: $input->token,
+            token: $token,
             url: $input->url,
             metadata: $input->metadata,
         )->validateToken();
@@ -42,7 +45,7 @@ class StoreSource
         $source->name = $input->name;
         $source->provider = $input->provider;
         $source->url = Normalizer::url($input->url);
-        $source->token = encrypt($input->token);
+        $source->token = encrypt($token);
         $source->secret = encrypt(Str::random());
 
         if ($input->metadata !== null) {

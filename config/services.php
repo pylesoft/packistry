@@ -10,6 +10,11 @@ use App\Sources\Gitlab\GitlabClient;
 return [
     'github' => [
         'client' => GitHubClient::class,
+        'app' => [
+            'id' => env('GITHUB_APP_ID'),
+            // Base64-encoded contents of the .pem file, so that the value fits on one line.
+            'private_key' => env('GITHUB_APP_PRIVATE_KEY'),
+        ],
     ],
 
     'gitea' => [

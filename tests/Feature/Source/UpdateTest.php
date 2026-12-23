@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Enums\Permission;
+use App\Enums\SourceProvider;
 use App\Http\Resources\SourceResource;
 use App\Import;
 use App\Models\Source;
@@ -74,3 +75,32 @@ it('does not update token when not given', function (?User $user, int $status): 
         ->name->toBe($name)
         ->and(decrypt($source->token))->toBe($token);
 })->with(unscopedUser(Permission::SOURCE_UPDATE));
+
+it('switches a GitHub source to an app installation and back to its token', function (): void {
+    user(Permission::SOURCE_UPDATE);
+    openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 2048]), $privateKey);
+    config()->set('services.github.app', ['id' => '123', 'private_key' => base64_encode($privateKey)]);
+    Http::preventStrayRequests();
+    Http::fake([
+        'https://api.github.com/app/installations/456/access_tokens' => Http::response([
+            'token' => 'ghs_installation',
+            'permissions' => ['contents' => 'read', 'repository_hooks' => 'write'],
+        ], 201),
+        'https://api.github.com/' => Http::response(headers: ['X-OAuth-Scopes' => 'repo']),
+    ]);
+    $source = Source::factory()->provider(SourceProvider::GITHUB)->create([
+        'url' => 'https://api.github.com',
+        'token' => encrypt('classic-token'),
+    ]);
+    $secret = $source->secret;
+
+    patchJson("/api/sources/$source->id", ['metadata' => ['installation_id' => '456']])->assertOk();
+
+    expect($source->refresh()->secret)->toBe($secret)
+        ->and($source->vcsClient()->http()->getOptions())->toHaveKey('headers.Authorization', 'Bearer ghs_installation');
+
+    patchJson("/api/sources/$source->id", ['metadata' => ['installation_id' => '']])->assertOk();
+
+    expect($source->refresh()->vcsClient()->http()->getOptions())
+        ->toHaveKey('headers.Authorization', 'Bearer classic-token');
+});

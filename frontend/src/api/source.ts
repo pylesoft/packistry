@@ -21,7 +21,9 @@ export const source = z.discriminatedUnion('provider', [
     }),
     z.object({
         provider: z.literal('github'),
-        metadata: z.object({}),
+        metadata: z.object({
+            installationId: z.string().nullish(),
+        }),
         ...baseSource.shape,
     }),
     z.object({

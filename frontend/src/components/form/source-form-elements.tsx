@@ -24,6 +24,7 @@ export function SourceFormElements({
     const url = form.watch('url')
     const provider = form.watch('provider') as SourceProvider | undefined | ''
     const authType = form.watch('authType')
+    const isGitHubApp = provider === 'github' && Boolean(form.watch('metadata.installationId'))
     const preservesComposerCredentials = disableProvider && hasCredentials && authType === existingComposerAuthType
 
     return (
@@ -60,7 +61,7 @@ export function SourceFormElements({
                 }
                 control={form.control}
             />
-            {provider && provider !== 'composer' && (
+            {provider && provider !== 'composer' && !isGitHubApp && (
                 <TokenCreationAlert
                     url={url}
                     provider={provider}
@@ -133,17 +134,28 @@ export function SourceFormElements({
                 </>
             ) : (
                 <>
-                    <FormInput
-                        label="Token"
-                        name="token"
-                        type="password"
-                        description={
-                            disableProvider
-                                ? 'Leave blank to preserve the existing write-only credential.'
-                                : 'Enter your access token for authentication.'
-                        }
-                        control={form.control}
-                    />
+                    {provider === 'github' && (
+                        <FormInput
+                            label="GitHub App installation ID"
+                            name="metadata.installationId"
+                            control={form.control}
+                            description="Optional. Uses the GitHub App set up on the server instead of an access token."
+                        />
+                    )}
+
+                    {!isGitHubApp && (
+                        <FormInput
+                            label="Token"
+                            name="token"
+                            type="password"
+                            description={
+                                disableProvider
+                                    ? 'Leave blank to preserve the existing write-only credential.'
+                                    : 'Enter your access token for authentication.'
+                            }
+                            control={form.control}
+                        />
+                    )}
 
                     {provider === 'bitbucket' && (
                         <FormInput
