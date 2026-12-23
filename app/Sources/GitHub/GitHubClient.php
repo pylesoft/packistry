@@ -21,6 +21,7 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\LazyCollection;
+use Illuminate\Validation\ValidationException;
 
 class GitHubClient extends Client
 {
@@ -32,14 +33,9 @@ class GitHubClient extends Client
             ->withHeader('Authorization', 'Bearer '.$this->accessToken());
     }
 
-    private function isApp(): bool
+    private function installationId(): string
     {
-        return $this->option('app_id') !== '';
-    }
-
-    private function option(string $key): string
-    {
-        return trim((string) ($this->metadata[$key] ?? ''));
+        return trim((string) ($this->metadata['installation_id'] ?? ''));
     }
 
     /**
@@ -47,7 +43,7 @@ class GitHubClient extends Client
      */
     private function accessToken(): string
     {
-        if (! $this->isApp()) {
+        if ($this->installationId() === '') {
             return $this->token;
         }
 
@@ -57,8 +53,6 @@ class GitHubClient extends Client
     }
 
     /**
-     * For a GitHub App, the source token is the app's private key.
-     *
      * @return array{token: string, permissions: array<string, string>}
      *
      * @throws ConnectionException|RequestException
@@ -67,15 +61,15 @@ class GitHubClient extends Client
     {
         $now = now()->getTimestamp();
         $jwt = JWT::encode([
-            'iss' => $this->option('app_id'),
+            'iss' => config()->string('services.github.app.id'),
             'iat' => $now - 60,
             'exp' => $now + 540,
-        ], $this->token, 'RS256');
+        ], base64_decode(config()->string('services.github.app.private_key'), true) ?: '', 'RS256');
 
         /** @var array{token: string, permissions: array<string, string>} $installation */
         $installation = Http::baseUrl($this->url)
             ->withToken($jwt)
-            ->post("/app/installations/{$this->option('installation_id')}/access_tokens")
+            ->post("/app/installations/{$this->installationId()}/access_tokens")
             ->throw()
             ->json();
 
@@ -87,12 +81,12 @@ class GitHubClient extends Client
 
     private function installationTokenKey(): string
     {
-        return 'github-installation-token:'.hash('sha256', json_encode([
+        return 'github-installation-token:'.hash('sha256', implode('|', [
             $this->url,
-            $this->option('app_id'),
-            $this->option('installation_id'),
-            $this->token,
-        ], JSON_THROW_ON_ERROR));
+            $this->installationId(),
+            config()->string('services.github.app.id'),
+            config()->string('services.github.app.private_key'),
+        ]));
     }
 
     /**
@@ -189,7 +183,7 @@ class GitHubClient extends Client
      */
     public function validateToken(): void
     {
-        if ($this->isApp()) {
+        if ($this->installationId() !== '') {
             $this->validateInstallation();
 
             return;
@@ -219,22 +213,27 @@ class GitHubClient extends Client
     }
 
     /**
-     * @throws InvalidTokenException
+     * @throws ValidationException
      */
     private function validateInstallation(): void
     {
         try {
             $permissions = $this->createInstallationToken()['permissions'];
         } catch (Exception) {
-            throw new InvalidTokenException;
+            throw ValidationException::withMessages([
+                'metadata.installation_id' => 'Packistry could not sign in to this installation. Check the ID, and the GitHub App ID and private key in the server environment.',
+            ]);
         }
 
-        if (! in_array($permissions['contents'] ?? null, ['read', 'write'], true)) {
-            throw new InvalidTokenException(missingScopes: ['contents read-only']);
-        }
+        $missing = array_keys(array_filter([
+            'contents read-only' => ! in_array($permissions['contents'] ?? null, ['read', 'write'], true),
+            'webhooks read and write' => ($permissions['repository_hooks'] ?? null) !== 'write',
+        ]));
 
-        if (($permissions['repository_hooks'] ?? null) !== 'write') {
-            throw new InvalidTokenException(missingScopes: ['webhooks read and write']);
+        if ($missing !== []) {
+            throw ValidationException::withMessages([
+                'metadata.installation_id' => 'The installation has missing permissions: '.implode(', ', $missing),
+            ]);
         }
     }
 
