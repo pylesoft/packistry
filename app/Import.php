@@ -70,7 +70,7 @@ readonly class Import
         $response = $http->get($importable->zipUrl());
 
         if ($response->failed()) {
-            return throw new FailedToFetchArchiveException($response->body());
+            throw new FailedToFetchArchiveException($response->body(), previous: $response->toException());
         }
 
         $contentType = $response->header('Content-Type');
