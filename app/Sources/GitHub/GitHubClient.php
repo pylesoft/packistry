@@ -63,8 +63,13 @@ class GitHubClient extends Client
         $refs = $response->json();
 
         // GitHub also returns longer names with the requested prefix. Only a complete list can prove deletion.
-        if (! $response->ok() || ! is_array($refs) || ! str_starts_with(ltrim($response->body()), '[') || $response->header('Link') !== '') {
+        if (! $response->ok() || filled($response->header('Link'))) {
             throw new UnexpectedValueException('Incomplete GitHub reference response.');
+        }
+
+        // Decoding to associative arrays otherwise makes an empty object indistinguishable from [].
+        if (! is_array($refs) || ! str_starts_with(ltrim($response->body()), '[')) {
+            throw new UnexpectedValueException('Invalid GitHub reference list.');
         }
 
         foreach ($refs as $ref) {

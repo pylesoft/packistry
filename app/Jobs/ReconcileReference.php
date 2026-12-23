@@ -70,7 +70,7 @@ class ReconcileReference implements ShouldQueue
             $retry = $response->header('Retry-After');
             $delay = ctype_digit($retry) ? (int) $retry : 0;
             if ($response->header('X-RateLimit-Remaining') === '0' && ctype_digit($reset)) {
-                $delay = max($delay, (int) $reset - now()->timestamp);
+                $delay = max($delay, (int) $reset - now()->getTimestamp());
             }
 
             if (! in_array($response->status(), [403, 429], true) || $delay <= 0 || $this->attempts() >= $this->tries) {
