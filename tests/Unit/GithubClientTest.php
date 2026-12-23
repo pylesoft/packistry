@@ -56,6 +56,43 @@ it('rejects token without api scope', function () {
     $this->github->validateToken();
 })->throws(InvalidTokenException::class);
 
+it('skips archived and disabled repositories when validating a fine-grained token', function () {
+    $project = File::json(__DIR__.'/../Fixtures/Github/projects.json')['items'][0];
+    $project['private'] = true;
+
+    Http::preventStrayRequests();
+    Http::fake([
+        'https://api.github.com/search/repositories?q=*' => Http::response(['items' => [
+            ['archived' => true, 'url' => 'https://api.github.com/repos/example/archived'] + $project,
+            ['disabled' => true, 'url' => 'https://api.github.com/repos/example/disabled'] + $project,
+            $project,
+        ]]),
+        "{$project['url']}/hooks" => Http::response([], 422),
+    ]);
+
+    $this->github->withOptions('github_pat_test', 'https://api.github.com')->validateToken();
+
+    Http::assertSentCount(2);
+    Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->url() === "{$project['url']}/hooks");
+});
+
+it('rejects a fine-grained token without probing hooks when all repositories are read-only', function () {
+    $project = File::json(__DIR__.'/../Fixtures/Github/projects.json')['items'][0];
+
+    Http::preventStrayRequests();
+    Http::fake([
+        'https://api.github.com/search/repositories?q=*' => Http::response(['items' => [
+            ['private' => true, 'archived' => true] + $project,
+            ['private' => true, 'disabled' => true] + $project,
+        ]]),
+    ]);
+
+    expect(fn () => $this->github->withOptions('github_pat_test', 'https://api.github.com')->validateToken())
+        ->toThrow(InvalidTokenException::class);
+
+    Http::assertSentCount(1);
+});
+
 it('fetches projects', function () {
     Http::fake([
         'https://api.github.com/search/repositories?q=*' => Http::response(File::get(__DIR__.'/../Fixtures/Github/projects.json')),

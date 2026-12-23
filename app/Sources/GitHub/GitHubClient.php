@@ -153,16 +153,16 @@ class GitHubClient extends Client
     private function validateTokenManually(): void
     {
         try {
-            $projects = $this->projects('is:private');
+            $projects = $this->projects('is:private archived:false');
         } catch (Exception) {
             throw new InvalidTokenException(missingScopes: ['contents read-only']);
         }
 
-        if ($projects === []) {
+        $project = array_find($projects, fn (Project $project): bool => ! $project->readOnly);
+
+        if ($project === null) {
             throw new InvalidTokenException(missingScopes: ['contents read-only']);
         }
-
-        $project = $projects[0];
 
         $response = $this->http()->post("$project->url/hooks");
 
